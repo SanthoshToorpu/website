@@ -39,7 +39,9 @@
     --flo-ease: cubic-bezier(0.2, 0, 0, 1);
 }
 
-.chatbot-container.dark-theme {
+html[data-theme="dark"] .chatbot-container,
+html[data-theme="dark"] .chatbot-toggle {
+    color-scheme: dark;
     --flo-primary: #a9c7ff;
     --flo-on-primary: #003064;
     --flo-primary-container: #244f9f;
@@ -142,12 +144,6 @@
     min-width: 0;
     min-height: 0;
     background: var(--flo-surface);
-}
-
-/* Legacy chat-list sidebar is not used in this layout. */
-.sidebar-strip,
-.chat-sidebar {
-    display: none !important;
 }
 
 .chatbot-backdrop {
@@ -549,11 +545,27 @@
     padding: 0;
 }
 
-.flo-loader-icon {
-    width: 56px;
-    height: 56px;
-    object-fit: contain;
-    margin-top: -10px;
+#chatbot-container .typing-animation {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 34px;
+    color: var(--flo-primary);
+}
+#chatbot-container .typing-animation span {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+}
+@media (prefers-reduced-motion: no-preference) {
+    #chatbot-container .typing-animation span { animation: flo-wait 1.2s ease-in-out infinite; }
+    #chatbot-container .typing-animation span:nth-child(2) { animation-delay: 0.15s; }
+    #chatbot-container .typing-animation span:nth-child(3) { animation-delay: 0.3s; }
+}
+@keyframes flo-wait {
+    0%, 60%, 100% { opacity: 0.35; transform: translateY(0); }
+    30% { opacity: 1; transform: translateY(-3px); }
 }
 
 /* Suggested first questions under the welcome message */
@@ -891,6 +903,11 @@
 }
 
 .citations-header {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    font: inherit;
+    color: inherit;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -898,6 +915,16 @@
     cursor: pointer;
     user-select: none;
     transition: background 0.15s var(--flo-ease);
+}
+
+.citations-header:focus-visible,
+.citation-pill:focus-visible {
+    outline: 2px solid var(--flo-primary);
+    outline-offset: -2px;
+}
+
+.citation-pill .citation-corpus--other {
+    display: none;
 }
 
 .citations-header:hover {
@@ -1028,11 +1055,10 @@
 .citation-pill-title {
     font-size: 13px;
     font-weight: 500;
-    line-height: 1.3;
+    line-height: 1.4;
     color: var(--flo-on-surface);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 
 .citation-pill-sub {
@@ -1384,10 +1410,11 @@
 }
 
 .composer-tools-right {
+    --flo-control-size: 36px;
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    gap: 14px;
+    gap: 10px;
     flex-shrink: 0;
     position: relative;
     z-index: 1;
@@ -1403,9 +1430,9 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 36px;
-    height: 36px;
-    flex: 0 0 36px;
+    width: var(--flo-control-size);
+    height: var(--flo-control-size);
+    flex: 0 0 var(--flo-control-size);
     margin: 0;
     color: var(--flo-primary);
     cursor: default;
@@ -1416,8 +1443,8 @@
 
 .flo-context-ring-svg {
     display: block;
-    width: 30px;
-    height: 30px;
+    width: 100%;
+    height: 100%;
     overflow: hidden;
     pointer-events: none;
 }
@@ -1444,7 +1471,7 @@
     align-items: center;
     justify-content: center;
     font-family: var(--flo-mono);
-    font-size: 9px;
+    font-size: 10px;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     line-height: 1;
@@ -1651,13 +1678,13 @@
     box-sizing: border-box;
     position: relative;
     z-index: 2;
-    width: 36px !important;
-    height: 36px !important;
-    min-width: 36px !important;
-    max-width: 36px !important;
-    min-height: 36px !important;
-    max-height: 36px !important;
-    flex: 0 0 36px;
+    width: var(--flo-control-size) !important;
+    height: var(--flo-control-size) !important;
+    min-width: var(--flo-control-size) !important;
+    max-width: var(--flo-control-size) !important;
+    min-height: var(--flo-control-size) !important;
+    max-height: var(--flo-control-size) !important;
+    flex: 0 0 var(--flo-control-size);
     margin: 0 !important;
     border: none !important;
     border-radius: 999px !important;
@@ -1760,8 +1787,8 @@
 
 .chatbot-speech-bubble {
     position: absolute;
-    bottom: 112px;
-    right: 18px;
+    bottom: calc(100% + 6px);
+    right: 50%;
     padding: 8px 14px;
     border-radius: 16px 16px 4px 16px;
     background: var(--flo-primary);
@@ -1773,15 +1800,15 @@
     box-shadow: var(--flo-shadow);
     opacity: 0;
     visibility: hidden;
-    transform: translateY(8px);
+    transform: translate(50%, 8px);
     transition: opacity 0.2s var(--flo-ease), transform 0.2s var(--flo-ease), visibility 0.2s;
     pointer-events: none;
 }
 
-.chatbot-toggle:hover .chatbot-speech-bubble {
+.chatbot-toggle:is(:hover, :focus-visible) .chatbot-speech-bubble {
     opacity: 1;
     visibility: visible;
-    transform: translateY(0);
+    transform: translateX(50%);
 }
 
 /* ==========================================================================
@@ -1917,7 +1944,7 @@
     color: var(--flo-on-primary-container, #0028aa);
 }
 
-.chatbot-container.dark-theme .debug-badge {
+html[data-theme="dark"] .chatbot-container .debug-badge {
     background: #6e3900;
     color: #ffdcc2;
 }
@@ -2094,9 +2121,10 @@
     border-radius: 22px;
     font: 400 14px/1.5 var(--flo-font);
     text-align: left;
-    color-scheme: light;
+
 }
-#chatbot-container:not(.dark-theme) {
+html:not([data-theme="dark"]) #chatbot-container {
+    color-scheme: light;
     --flo-primary: #1457d5;
     --flo-primary-container: #e7efff;
     --flo-on-primary-container: #143e98;
@@ -2114,7 +2142,6 @@
     --flo-outline: #687993;
     --flo-shadow-high: 0 22px 80px #0e214839, 0 3px 14px #0e214812;
 }
-#chatbot-container.dark-theme { color-scheme: dark; }
 #chatbot-container.expanded {
     width: min(1180px, calc(100vw - 44px));
     height: min(920px, calc(100dvh - 44px));
@@ -2145,7 +2172,7 @@
 }
 #chatbot-container :is(.chatbot-brand-avatar img,.flo-avatar-img) { visibility: hidden; }
 #chatbot-container .header-icon-btn { width: 34px; height: 34px; padding: 0; }
-#chatbot-container :is(.flo-fresh,.flo-fold,.flo-tab,.flo-copy,.flo-reuse,.flo-jump,.flo-question) {
+#chatbot-container :is(.flo-fold,.flo-tab,.flo-copy,.flo-reuse,.flo-jump,.flo-question) {
     appearance: none;
     display: inline-flex;
     align-items: center;
@@ -2159,11 +2186,9 @@
     cursor: pointer;
     font: 550 13px/18px var(--flo-font);
 }
-#chatbot-container .flo-fresh { background: var(--flo-primary-container); color: var(--flo-on-primary-container); margin-right: 7px; }
-#chatbot-container .flo-fresh::before { content: '+'; font: 400 20px/18px var(--flo-font); }
 #chatbot-container .flo-fold { display: none; padding: 8px; }
 #chatbot-container .flo-fold::before { content:''; width: 18px; height: 15px; border: 1.7px solid currentColor; border-radius: 4px; background: linear-gradient(90deg,transparent 30%,currentColor 30% 39%,transparent 39%); }
-#chatbot-container :is(.flo-fold,.flo-tab,.flo-copy,.flo-fresh,.flo-reuse,.flo-question):hover {
+#chatbot-container :is(.flo-fold,.flo-tab,.flo-copy,.flo-reuse,.flo-question):hover {
     color: var(--flo-primary);
     background: var(--flo-surface-container-high);
 }
@@ -2215,7 +2240,7 @@
     gap: 24px;
 }
 #chatbot-container .message { flex: none; }
-#chatbot-container .message-content { font: 400 15px/1.68 var(--flo-font); min-width:0; }
+#chatbot-container .message-content { font: 400 14.5px/1.55 var(--flo-font); min-width:0; }
 #chatbot-container .bot-message .message-content { padding-top: 2px; }
 #chatbot-container .user-message { align-items:center; gap: 6px; }
 #chatbot-container .user-message .message-content {
@@ -2300,10 +2325,10 @@
 #chatbot-container .flo-research { margin: 16px 0 6px; background: none; border:0; border-top:1px solid var(--flo-outline-variant); padding: 8px 0 0; border-radius:0; }
 #chatbot-container .flo-research-summary-label { margin-right: 4px; }
 #chatbot-container .citations-container { background:var(--flo-surface-container-low); border:1px solid var(--flo-outline-variant); border-radius:14px; margin-top:12px; }
-#chatbot-container .citations-header { padding:11px 13px; }
-#chatbot-container .citation-pill { padding:10px 9px; border-radius:9px; }
-#chatbot-container .citation-pill-title { white-space:normal; font-size:13px; line-height:1.5; }
-#chatbot-container .citation-pill-sub { margin-top:3px; }
+#chatbot-container .citations-header { padding:9px 12px; }
+#chatbot-container .citation-pill { padding:6px 8px; border-radius:9px; }
+#chatbot-container .citation-doc-icon { display:none; }
+#chatbot-container .citation-pill-sub { margin-top:1px; }
 #chatbot-container .citation-prov,#chatbot-container .citation-corpus { margin-right:5px; }
 #chatbot-container .flo-answer-actions,#chatbot-container .feedback-bar { display:inline-flex; vertical-align:middle; margin:9px 8px 0 0; padding:0; border:0; }
 #chatbot-container .flo-copy { font-size:12px; }
@@ -2328,7 +2353,7 @@
 #chatbot-container .composer .send-button:not(.stop-mode) svg { transform:rotate(-90deg); }
 #chatbot-container .composer:has(.chat-input:placeholder-shown) .send-button:not(.stop-mode) { background:var(--flo-surface-container-high); color:var(--flo-on-surface-variant); }
 #chatbot-container .disclaimer-text { color:var(--flo-on-surface-variant); margin:8px 0 0; text-align:center; font:400 11px/1.5 var(--flo-font); }
-#chatbot-container .flo-jump { position:absolute; z-index:4; top:-33px; left:50%; transform:translateX(-50%); border:1px solid var(--flo-outline-variant); border-radius:20px; background:var(--flo-surface); box-shadow:var(--flo-shadow); }
+#chatbot-container .chat-input-container .flo-jump:not([hidden]) { display:flex; width:fit-content; margin:0 auto 6px; align-self:center; border:1px solid var(--flo-outline-variant); border-radius:20px; background:var(--flo-surface); }
 #chatbot-container .flo-jump[hidden] { display:none; }
 @container flo (min-width: 800px) {
     #chatbot-container.expanded .flo-fold { display:flex; }
@@ -2350,7 +2375,6 @@
 @container flo (max-width: 520px) {
     #chatbot-container .chatbot-header { padding:9px 10px; gap:4px; min-height:56px; }
     #chatbot-container .header-actions { gap:0; }
-    #chatbot-container .flo-fresh { padding:7px 9px; margin:0; font-size:0; gap:0; }
     #chatbot-container .chatbot-brand {gap:7px;}
     #chatbot-container .chatbot-subtitle {font-size:10px;}
     #chatbot-container .chatbot-brand-avatar {height:33px;width:33px;}
@@ -2403,4 +2427,137 @@
     #chatbot-container .input-wrapper.composer {padding-block:6px;gap:4px;}
     #chatbot-container .chat-input {max-height:42px;}
     #chatbot-container .flo-send-queue {max-height:30px;}
+}
+
+/* Shared Flo mode artwork and graduation welcome. */
+#chatbot-container{
+ --book:url('./flo/flo-docs.png');
+ --lens:url('./flo/flo-debug.png');
+ --scope:url('./flo/flo-research.png');
+ --guide:var(--scope);
+}
+#chatbot-container:has(#persona-docs.active){--guide:var(--book)}
+#chatbot-container:has(#persona-debug.active){--guide:var(--lens)}
+#chatbot-container #persona-docs, #chatbot-container .flo-tab:nth-child(1){--mode:var(--book)}
+#chatbot-container #persona-debug, #chatbot-container .flo-tab:nth-child(2){--mode:var(--lens)}
+#chatbot-container #persona-research, #chatbot-container .flo-tab:nth-child(3){--mode:var(--scope)}
+#chatbot-container .persona-pill-icon{background:var(--mode) no-repeat center/contain;flex:0 0 38px;height:38px}
+#chatbot-container .persona-pill-icon svg,#chatbot-container .flo-tab svg{display:none}
+#chatbot-container .flo-tab::before{content:"";background:var(--mode) no-repeat center/contain;width:24px;height:24px}
+#chatbot-container .flo-tab{padding:4px;gap:5px}
+#chatbot-container :is(.chatbot-brand-avatar,.flo-avatar-container){background:var(--guide) center/contain no-repeat}
+#chatbot-container .flo-intro .message-content>p::before{display:none}
+#chatbot-container .flo-welcome-art{display:block;width:100%;height:clamp(116px,19dvh,200px);object-fit:contain;margin:0 auto 12px}
+#chatbot-container .flo-intro .message-content>p{margin-bottom:16px}
+#chatbot-container .flo-intro strong{font-size:clamp(22px,4cqw,30px)}
+#chatbot-container .flo-intro{padding:8px 0}
+#chatbot-container .suggestion-chip{font-size:13px;line-height:1.4}
+@media(max-height:780px){#chatbot-container .flo-welcome-art{height:96px;margin-bottom:5px}#chatbot-container .suggestion-chip{padding:9px 13px}}
+@media(max-height:680px){#chatbot-container .flo-welcome-art{height:85px}#chatbot-container .flo-intro .message-content>p{margin-bottom:10px}}
+@media(max-height:530px){#chatbot-container .flo-welcome-art{display:none}}
+
+#chatbot-container .header-actions {
+    align-items: center;
+    gap: 3px;
+}
+#chatbot-container .header-actions .header-icon-btn {
+    box-sizing: border-box;
+    min-width: 34px;
+    height: 34px;
+    margin: 0;
+    border-radius: 10px;
+}
+#chatbot-container .header-actions .header-icon-btn {
+    width: 34px;
+    padding: 0;
+}
+#chatbot-container .header-actions .header-icon-btn svg {
+    display: block;
+    width: 20px;
+    height: 20px;
+}
+#chatbot-container .flo-history {
+    width: min(380px, 92vw);
+    max-height: 70dvh;
+    margin: auto;
+    padding: 18px;
+    border: 1px solid var(--flo-outline-variant);
+    border-radius: 18px;
+    background: var(--flo-surface);
+    color: var(--flo-on-surface);
+    font: 14px/1.5 var(--flo-font);
+}
+.flo-history::backdrop { background: rgba(10, 27, 60, .32); }
+.flo-history header, :is(.flo-history, .flo-recent) .chat-list > div {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+.flo-history header { font-size: 17px; }
+:is(.flo-history, .flo-recent) p { font-size: 13px; margin: 4px 0 14px; }
+:is(.flo-history, .flo-recent) button {
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    border: 0;
+    padding: 8px;
+    border-radius: 9px;
+    min-width: 36px;
+    cursor: pointer;
+}
+:is(.flo-history, .flo-recent) .chat-list button:first-child {
+    flex: 1;
+    text-align: left;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+}
+:is(.flo-history, .flo-recent) button:hover, :is(.flo-history, .flo-recent) button[aria-current="true"] {
+    background: var(--flo-primary-container);
+    color: var(--flo-on-primary-container);
+}
+
+#chatbot-container #flo-history-button {
+    width: auto;
+    padding: 0 9px;
+    gap: 5px;
+    font-size: 13px;
+    font-weight: 550;
+    background: var(--flo-primary-container);
+    color: var(--flo-on-primary-container);
+}
+#chatbot-container #flo-history-button svg {
+    fill: none;
+    width: 17px;
+    height: 17px;
+}
+#chatbot-container #flo-history-button:hover { background: var(--flo-surface-container-highest); }
+#chatbot-container .flo-recent {
+    flex: 0 0 auto;
+    padding-top: 18px;
+    border-top: 1px solid var(--flo-outline-variant);
+    color: var(--flo-on-surface);
+}
+#chatbot-container .flo-recent h4 {
+    margin: 0 8px 9px;
+    font: 650 13px/1.4 var(--flo-font);
+    color: var(--flo-on-surface-variant);
+}
+#chatbot-container .flo-recent .chat-list {
+    max-height: min(30dvh, 300px);
+    overflow-y: auto;
+    font: 400 14px/1.5 var(--flo-font);
+}
+#chatbot-container .flo-recent p { padding: 0 8px; color: var(--flo-on-surface-variant); }
+#chatbot-container .flo-recent button:last-child { color: var(--flo-on-surface-variant); }
+#chatbot-container .flo-recent button:last-child:hover { color: var(--flo-error); }
+#chatbot-container .flo-recent button:first-child { min-width: 0; }
+#chatbot-container:has(.send-button.stop-mode) .flo-recent { opacity: .6; }
+@media (max-width: 370px) {
+    #chatbot-container #flo-history-button span { display: none; }
+}
+
+@container flo (min-width: 800px) {
+    #chatbot-container.expanded:not(.flo-folded) #flo-history-button { display: none; }
 }
