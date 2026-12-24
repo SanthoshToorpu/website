@@ -1,13 +1,14 @@
 // Set window.FLO_UI before loading the widget.
-window.FLO_UI = Object.assign(
+if (typeof window !== "undefined") window.FLO_UI = Object.assign(
     {
+        researchEnabled: false,
         webEnabled: false,
         researchTrail: true,
         researchTrailDefaultOpen: false,
         // Orch is selected via Research persona — not a global override.
         useOrchAgent: false,
         // Agent behind the Research persona / web chip (Research orchestrator).
-        researchAgent: 'flo-orch-jev',
+        researchAgent: 'flo-research',
         // Fetch each scout's kagent sub-session for its real tool URLs / provenance / trace.
         // Base defaults to the A2A endpoint's origin + '/kagent/sessions/'; failures are silent.
         subSessions: false,
@@ -20,6 +21,19 @@ window.FLO_UI = Object.assign(
     },
     window.FLO_UI || {}
 );
+
+// Resolve pose files next to chatbot.js (same-origin /assets/flo/ today; CDN pin later via the script URL, never a baked SHA).
+var FLO_WIDGET_SCRIPT_SRC = (typeof document !== 'undefined' && document.currentScript && document.currentScript.src) || '';
+function floWidgetAsset(name) {
+    const file = String(name || '');
+    const src = FLO_WIDGET_SCRIPT_SRC
+        || (typeof document !== 'undefined' && document.querySelector && (document.querySelector('script[src*="chatbot.js"]') || {}).src)
+        || '';
+    if (src) {
+        try { return new URL(src.includes('/frontend/docs_scripts/') ? '../../assets/flo/' + file : './flo/' + file, src).href; } catch (e) { /* fall through */ }
+    }
+    return '/assets/flo/' + file;
+}
 
 function floWebAvailable() {
     return window.FLO_UI.researchEnabled === true && window.FLO_UI.webEnabled === true;
@@ -94,14 +108,57 @@ function floIsHttpUrl(url) {
 
 // Real pages only — search-engine SERPs echo the query and are not sources.
 function floIsSourceUrl(url) {
-    if (!floIsHttpUrl(url)) return false;
+    if (!floIsHttpUrl(url) || url.length > 2048 || /[\s\\\x00-\x1f\x7f]/.test(url)) return false;
     try {
-        const u = new URL(url.trim());
-        const path = (u.pathname || '/').replace(/\/+$/, '') || '/';
-        return !(path === '/search' && u.searchParams.has('q'));
+        const u = new URL(url);
+        const host = u.hostname.toLowerCase().replace(/\.$/, '');
+        if (u.username || u.password || u.port || !host.includes('.') || host.includes(':')) return false;
+        if (/^\d+\.\d+\.\d+\.\d+$/.test(host) || /\.(localhost|local|internal|svc|lan|home|arpa)$/.test(host)) return false;
+        const path = u.pathname.replace(/\/+$/, '');
+        if (path === '/search' && u.searchParams.has('q')) return false;
+        // Reject signed and credential-bearing links, including fragment parameters.
+        const sensitiveKey = /^(?:(?:access|id|refresh)[_-]?)?token$|^(?:api[_-]?key|auth|authorization|password|secret|sig|signature|x-(?:amz|goog)-(?:signature|credential))$/i;
+        for (const key of u.searchParams.keys()) {
+            if (sensitiveKey.test(key)) return false;
+        }
+        if (u.hash) {
+            for (const key of new URLSearchParams(u.hash.slice(1).split('?').pop()).keys()) {
+                if (sensitiveKey.test(key)) return false;
+            }
+        }
+        return true;
     } catch (e) {
         return false;
     }
+}
+
+// Tie the Indexed badge to a direct retrieval result in this stream. Packet text,
+// model-supplied labels and serialized history cannot carry the binding.
+const floIndexedEvidence = new WeakMap();
+function floObserveEvidence(pending, data) {
+    const tool = data.name;
+    if (!['search_kubeflow_docs', 'search_kubeflow_code', 'search_github_issues'].includes(tool)) return;
+    if (typeof data.id !== 'string' || !data.id) return;
+    if (data.args && !data.response && !data.structuredContent) {
+        pending.set(data.id, tool);
+        return;
+    }
+    if (pending.get(data.id) !== tool) return;
+    pending.delete(data.id);
+    if (data.isError || data.response?.isError) return;
+    const rows = (data.structuredContent || data.response?.structuredContent)?.citations;
+    if (!Array.isArray(rows)) return;
+    for (const row of rows) {
+        if (!floIsSourceUrl(row?.url)) continue;
+        const url = new URL(row.url);
+        const docs = ['kubeflow.org', 'www.kubeflow.org', 'kserve.org', 'kserve.github.io'].includes(url.hostname);
+        const repo = ['github.com', 'raw.githubusercontent.com'].includes(url.hostname) && /^\/(?:kubeflow|kserve)\//.test(url.pathname);
+        if (url.protocol === 'https:' && (docs || repo)) floIndexedEvidence.set(row, row.url);
+    }
+}
+
+function floCitationProvenance(citation) {
+    return typeof citation?.url === 'string' && floIndexedEvidence.get(citation) === citation.url ? 'indexed' : 'unverified';
 }
 
 function floHost(url) {
@@ -109,18 +166,8 @@ function floHost(url) {
 }
 
 // Provenance comes from the scout packet's `source`; unknown values are shown as-is.
-function floProvenanceLabel(source, publisher) {
-    const s = String(source || '').trim().toLowerCase();
-    if (!s) return '';
-    const base = ({
-        official: 'Official',
-        incubator: 'Incubator',
-        'third-party': 'Third-party',
-        unverified: 'Unverified',
-        indexed: 'Indexed'
-    })[s] || String(source).trim();
-    const pub = String(publisher || '').trim();
-    return (s === 'third-party' || s === 'unverified') && pub ? `${base} · ${pub}` : base;
+function floProvenanceLabel(source) {
+    return source === 'indexed' ? 'Indexed' : 'Unverified';
 }
 
 function floProvenanceKey(source) {
@@ -228,25 +275,19 @@ function floParseSubSession(json) {
     return { tools: tools.slice(0, 12), rows: rows.slice(0, 40), trace: trace.slice(0, 8) };
 }
 
-// Sites for a finished step: sub-session tool URLs (authoritative) ∪ packet searched ∪ packet citations,
-// grouped by host in that order. Each URL keeps the provenance the data gave it.
+// Sites for a finished step: sub-session tool URLs ∪ packet searched ∪ packet citations,
+// grouped by host in that order. Scout-reported links are unverified.
 function floSearchedHosts(step) {
     if (!step) return [];
     const p = step.packet || {};
     const entries = [];
-    const add = (url, source, publisher) => {
-        if (!floIsSourceUrl(url)) return;
-        const u = url.trim();
-        const found = entries.find((e) => e.url === u);
-        if (found) {
-            if (!found.source && source) { found.source = source; found.publisher = publisher || ''; }
-            return;
-        }
-        entries.push({ url: u, source: source || '', publisher: publisher || '' });
+    const add = (url) => {
+        if (!floIsSourceUrl(url) || entries.some((e) => e.url === url)) return;
+        entries.push({ url, source: 'unverified' });
     };
-    ((step.sub && step.sub.rows) || []).forEach((r) => add(r.url, r.source, r.publisher));
+    ((step.sub && step.sub.rows) || []).forEach((r) => add(r.url));
     (p.searched || []).forEach((u) => add(u));
-    (p.citations || []).forEach((c) => c && add(c.url, c.source, c.publisher));
+    (p.citations || []).forEach((c) => c && add(c.url));
     const byHost = [];
     entries.forEach((e) => {
         const host = floHost(e.url);
@@ -266,8 +307,42 @@ function floUsageFrom(u) {
     const completion = num(u.candidatesTokenCount != null ? u.candidatesTokenCount : u.candidates_token_count);
     let total = num(u.totalTokenCount != null ? u.totalTokenCount : u.total_token_count);
     if (!total) total = prompt + completion;
-    if (!prompt && !completion && !total) return null;
-    return { prompt: prompt, completion: completion, total: total };
+    const thinking = u.thoughtsTokenCount ?? u.thoughts_token_count ??
+        u.completion_tokens_details?.reasoning_tokens ?? u.output_tokens_details?.reasoning_tokens;
+    const measured = Number.isSafeInteger(thinking) && thinking >= 0;
+    if (!prompt && !completion && !total && !measured) return null;
+    const usage = { prompt, completion, total };
+    if (measured) usage.thinkingTokens = thinking;
+    return usage;
+}
+
+// Only structured turn metadata may reach the status display or chat history.
+function floDecisionStatus(event) {
+    if (!event || typeof event !== 'object') return null;
+    const states = ['disabled', 'fallback', 'deferred', 'routed'];
+    if (!states.includes(event.status)) return null;
+    if (event.status !== 'disabled' && event.model !== 'flo-decision') return null;
+    const result = { status: event.status };
+    if (event.status !== 'disabled') result.model = 'flo-decision';
+    if (Number.isFinite(event.latency_ms) && event.latency_ms >= 0) {
+        result.latency_ms = Math.round(event.latency_ms);
+    }
+    if (Array.isArray(event.sources)) {
+        result.sources = ['docs', 'code', 'issues', 'web'].filter(x => event.sources.includes(x));
+    }
+    return result;
+}
+
+function floResearchStatus(decision, count) {
+    const d = floDecisionStatus(decision);
+    const labels = { disabled: 'Router off · LLM1', fallback: 'flo-decision failed · LLM1',
+        deferred: 'flo-decision deferred · LLM1', routed: 'flo-decision' };
+    const details = [d ? labels[d.status] : 'Router not reported'];
+    if (d?.latency_ms != null) details.push(d.latency_ms + ' ms');
+    if (d?.sources?.length) details.push(d.sources.join(', '));
+    details.push(Number.isSafeInteger(count) && count >= 0
+        ? floFormatCount(count) + ' thinking tokens' : 'Thinking tokens not reported');
+    return details.join(' · ');
 }
 
 function floFormatCount(n) {
@@ -316,6 +391,10 @@ function createChatbotElements() {
         // Create chatbot container
         const chatbotContainer = document.createElement('div');
         chatbotContainer.id = 'chatbot-container';
+        // Resolve the same poses for both the repository and the website layout.
+        for (const [key, role] of Object.entries({ book: 'docs', lens: 'debug', scope: 'research' })) {
+            chatbotContainer.style.setProperty('--' + key, 'url(' + JSON.stringify(floWidgetAsset('flo-' + role + '.png')) + ')');
+        }
         chatbotContainer.className = 'chatbot-container';
 
         // Create chatbot header
@@ -324,7 +403,8 @@ function createChatbotElements() {
 
         const brand = document.createElement('div');
         brand.className = 'chatbot-brand';
-        brand.innerHTML = '<span class="chatbot-brand-avatar"><img src="https://cdn.jsdelivr.net/gh/SanthoshToorpu/docs-agent@main/assets/flo_avatar.png" alt="" /></span>';
+        brand.innerHTML = '<span class="chatbot-brand-avatar"><img alt="" /></span>';
+        brand.querySelector('img').src = floWidgetAsset('flo-graduate.png');
 
         const brandText = document.createElement('div');
         brandText.className = 'chatbot-brand-text';
@@ -543,15 +623,11 @@ function createChatbotElements() {
         const mascotContent = document.createElement('div');
         mascotContent.className = 'persona-card-content mascot-content';
 
-        const mascotVideo = document.createElement('video');
+        const mascotVideo = document.createElement('img');
+        mascotVideo.alt = 'Flo';
         mascotVideo.id = 'mascot-persona-video';
         mascotVideo.className = 'persona-video';
-        mascotVideo.src = activePersona === 'debug' ? 'https://cdn.jsdelivr.net/gh/SanthoshToorpu/docs-agent@main/assets/flo_debugger.webm' : 'https://cdn.jsdelivr.net/gh/SanthoshToorpu/docs-agent@main/assets/flo.webm';
-        mascotVideo.autoplay = true;
-        mascotVideo.loop = true;
-        mascotVideo.muted = true;
-        mascotVideo.setAttribute('playsinline', '');
-        mascotVideo.setAttribute('disablePictureInPicture', '');
+        mascotVideo.src = floWidgetAsset('flo-' + activePersona + '.png');
         mascotVideo.dataset.persona = activePersona;
 
         const mascotLabel = document.createElement('div');
@@ -632,7 +708,7 @@ function createChatbotElements() {
                 <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
             </div>
         `;
-        selectorContent.appendChild(personaOptionResearch);
+        if (window.FLO_UI.researchEnabled === true) selectorContent.appendChild(personaOptionResearch);
 
         selectorCard.appendChild(selectorHeader);
         selectorCard.appendChild(selectorContent);
@@ -659,7 +735,7 @@ function createChatbotElements() {
         const launcherIcon = document.createElement('img');
         launcherIcon.className = 'flo-toggle-icon';
         launcherIcon.alt = '';
-        launcherIcon.src = '/assets/flo/flo-docs.png';
+        launcherIcon.src = floWidgetAsset('flo-graduate.png');
         chatbotToggle.appendChild(launcherIcon);
 
         const speechBubble = document.createElement('div');
@@ -731,14 +807,44 @@ function sanitizeAnswerText(text) {
     return cleaned.trim();
 }
 
+// Persist only display metadata. Never store scout packets, arguments or sub-session IDs.
+function researchSummary(steps, sources) {
+    if (!Array.isArray(steps)) return [];
+    return steps.slice(0, 12).flatMap(step => {
+        if (!step || typeof step.tool !== 'string') return [];
+        const tool = ({
+            docs: 'search_kubeflow_docs', code: 'search_kubeflow_code',
+            issues: 'search_github_issues', web: 'web_search'
+        })[floCorpusForTool(step.tool)];
+        if (!tool) return [];
+        const done = step.status === 'done';
+        const durationMs = Number.isFinite(step.durationMs) && step.durationMs >= 0
+            ? Math.min(600000, Math.round(step.durationMs)) : undefined;
+        const corpus = floCorpusForTool(tool);
+        const citations = done && Array.isArray(sources)
+            ? sources.filter(c => c?.corpus === corpus) : [];
+        return [{
+            tool, scout: floScoutForTool(tool), corpus, durationMs,
+            ...(citations.length ? { packet: { citations } } : {}),
+            status: done ? 'done' : 'interrupted',
+            summary: done ? floStatusForTool(tool) : 'Search interrupted'
+        }];
+    });
+}
+
 function cloneCitationsForHistory(citations) {
     const seen = new Set();
     const out = [];
     for (const citation of citations || []) {
         const url = citationUrl(citation);
-        if (!url || seen.has(url)) continue;
+        if (!floIsSourceUrl(url) || url.length > 2048 || seen.has(url)) continue;
         seen.add(url);
-        out.push(typeof citation === 'string' ? { url: citation } : { ...citation });
+        const item = { url };
+        for (const key of ['title', 'section', 'file_path', 'repo_name', 'corpus', 'version']) {
+            if (typeof citation[key] === 'string') item[key] = citation[key].slice(0, 256);
+        }
+        out.push(item);
+        if (out.length >= 24) break;
     }
     return out;
 }
@@ -757,6 +863,7 @@ function escapeMarkdownHtml(text) {
 }
 
 function floMarkedParse(src) {
+    if (typeof window === "undefined" || typeof window.DOMPurify?.sanitize !== "function") return null;
     const api = window.marked;
     if (!api) return null;
     if (!window.__floMarkedReady && typeof api.setOptions === 'function') {
@@ -823,7 +930,8 @@ function formatChatMarkdown(text, isStreaming = false) {
     let formatted = src;
     const codeBlockPlaceholders = [];
     const inlineCodePlaceholders = [];
-    formatted = formatted.replace(/```(\w+)?\n([\s\S]*?)```/g, function (match, language, code) {
+    formatted = formatted.replace(/```([^\r\n\x60]*)\r?\n([\s\S]*?)```/g, function (match, language, code) {
+        language = (language || '').trim().split(/\s+/)[0].replace(/[^a-zA-Z0-9_-]/g, '');
         const placeholder = `__CODE_BLOCK_${codeBlockPlaceholders.length}__`;
         codeBlockPlaceholders.push(
             `<pre><code class="language-${language || 'text'}">${escapeMarkdownHtml(code.trim())}</code></pre>`
@@ -992,6 +1100,7 @@ document.addEventListener('DOMContentLoaded', async function () {
     let pendingThinking = []; // Model thought segments (never part of the answer text)
     let thinkingSegmentOpen = false; // Partial thought chunks are still streaming into the last segment
     let pendingArtifactThoughts = []; // Thoughts seen only in artifact-update events (fallback)
+    let pendingDecision = null;
     let pendingOrchUsage = null; // { prompt, completion, total, calls } for the orchestrator's own LLM calls
     let lastOrchUsageKey = ''; // kagent repeats the same usage tuple on consecutive events
     let pendingStageUsageKeys = []; // Scout stage tuples, so they are never counted as orchestrator
@@ -1234,8 +1343,11 @@ document.addEventListener('DOMContentLoaded', async function () {
     function saveChatsToStorage() {
         try {
             // Keep private model thoughts and transient tool traces out of browser storage.
-            const data = JSON.stringify(chatsStack, (key, value) =>
-                ['thinking', 'researchSteps', 'usage'].includes(key) ? undefined : value);
+            const data = JSON.stringify(chatsStack, (key, value) => {
+                if (key === 'researchSteps') return { version: 1, steps: researchSummary(value) };
+                if (key === 'citations') return cloneCitationsForHistory(value);
+                return ['thinking', 'usage'].includes(key) ? undefined : value;
+            });
             localStorage.setItem(historyKey, data);
             localStorage.setItem(activeKey, chatsStack[currentChatIndex]?.contextId || '');
             storageFailed = false;
@@ -1252,6 +1364,13 @@ document.addEventListener('DOMContentLoaded', async function () {
             chatsStack = saved.filter(chat => typeof chat?.contextId === 'string' &&
                 Array.isArray(chat.messages) && chat.messages.some(m => m?.role === 'user') &&
                 chat.messages.every(m => ['assistant', 'user'].includes(m?.role) && typeof m.content === 'string'));
+            for (const chat of chatsStack) {
+                for (const msg of chat.messages) {
+                    const trail = msg.researchSteps;
+                    msg.researchSteps = trail?.version === 1 ? researchSummary(trail.steps) : [];
+                    msg.citations = Array.isArray(msg.citations) ? cloneCitationsForHistory(msg.citations) : [];
+                }
+            }
             const active = localStorage.getItem(activeKey);
             return active === null ? chatsStack.length - 1 : chatsStack.findIndex(c => c.contextId === active);
         } catch {
@@ -1406,7 +1525,7 @@ document.addEventListener('DOMContentLoaded', async function () {
     function switchToChat(index) {
         const chat = chatsStack[index];
         if (!chat || isTyping) return;
-        const persona = ['docs', 'debug', 'research'].includes(chat.persona) ? chat.persona : 'docs';
+        const persona = chat.persona === 'debug' || (chat.persona === 'research' && window.FLO_UI.researchEnabled === true) ? chat.persona : 'docs';
         selectPersona(persona, true);
         currentChatIndex = index;
         currentContextId = chat.contextId;
@@ -1422,7 +1541,7 @@ document.addEventListener('DOMContentLoaded', async function () {
         for (const msg of messagesHistory) {
             if (msg.role === 'user') addMessage(msg.content, 'user');
             else if (Number.isInteger(msg.turn) || msg !== messagesHistory[0]) {
-                const bubble = addMessage(msg.content, 'bot', Array.isArray(msg.citations) ? msg.citations : []);
+                const bubble = addMessage(msg.content, 'bot', msg.citations || [], researchSummary(msg.researchSteps, msg.citations), { routing: floDecisionStatus(msg.routing), thinkingTokens: msg.thinkingTokens });
                 attachFeedback(bubble, msg.turn, msg);
             }
         }
@@ -1467,7 +1586,7 @@ document.addEventListener('DOMContentLoaded', async function () {
         if (scriptEl?.dataset?.agentBase) {
             return scriptEl.dataset.agentBase.replace(/\/$/, '') + KAGENT_A2A_PATH;
         }
-        return 'https://agent.santhoshtoorpu.com/a2a/docs-agent/kubeflow-docs-agent';
+        return 'https://agent.example.com/a2a/docs-agent/kubeflow-docs-agent';
     }
 
     function webSelected() {
@@ -1475,7 +1594,7 @@ document.addEventListener('DOMContentLoaded', async function () {
     }
 
     function usesResearchLane() {
-        return currentPersona === 'research' || webSelected();
+        return window.FLO_UI.researchEnabled === true && (currentPersona === 'research' || webSelected());
     }
 
     function getAPIUrl() {
@@ -1488,7 +1607,7 @@ document.addEventListener('DOMContentLoaded', async function () {
             agentName = 'kubeflow-docs-agent-think';
         }
         const base = resolveAgentApiUrl();
-        const configuredAgent = base.match(/(?:kubeflow-(?:docs|debug)-agent(?:-think)?|flo-orch-[a-z0-9-]+)\/?$/);
+        const configuredAgent = base.match(/(?:kubeflow-(?:docs|debug)-agent(?:-think)?|flo-research|flo-orch-[a-z0-9-]+)\/?$/);
 
         if (configuredAgent) {
             return base.slice(0, configuredAgent.index) + agentName;
@@ -1796,6 +1915,10 @@ document.addEventListener('DOMContentLoaded', async function () {
             }
             const thinkingText = currentThinkingText();
             if (thinkingText) historyEntry.thinking = thinkingText;
+            if (usesResearchLane()) {
+                if (pendingDecision) historyEntry.routing = pendingDecision;
+                if (pendingOrchUsage?.thinkingTokens != null) historyEntry.thinkingTokens = pendingOrchUsage.thinkingTokens;
+            }
             if (pendingOrchUsage) historyEntry.usage = { orchestrator: Object.assign({}, pendingOrchUsage) };
             messagesHistory.push(historyEntry);
             if (currentTurn) {
@@ -1881,6 +2004,7 @@ document.addEventListener('DOMContentLoaded', async function () {
             resetTurnExtras();
             currentTurn = { steps: pendingResearchSteps, citations: pendingCitations, host: null, entry: null };
 
+            const pendingEvidence = new Map();
             function extractCitationsFromData(dataObj, depth) {
                 depth = depth || 0;
                 if (dataObj == null || depth > 7) return [];
@@ -1978,6 +2102,7 @@ document.addEventListener('DOMContentLoaded', async function () {
 
                                             if (dataObj && typeof dataObj === 'object') {
                                                 const toolName = dataObj.name || '';
+                                                floObserveEvidence(pendingEvidence, dataObj);
                                                 // Tool invocation starting (has name/args, but no response yet)
                                                 if (toolName && !dataObj.response && !dataObj.structuredContent) {
                                                     upsertResearchStep(toolName, 'running', dataObj.id);
@@ -2060,6 +2185,10 @@ document.addEventListener('DOMContentLoaded', async function () {
                                 }
                             }
                         }
+
+                        const decision = floDecisionStatus(result.metadata?.flo_decision ??
+                            msgForTools?.metadata?.flo_decision ?? result.artifact?.metadata?.flo_decision);
+                        if (decision) pendingDecision = decision;
 
                         // Orchestrator's own LLM usage (event- or message-level metadata).
                         recordOrchUsage(
@@ -2372,6 +2501,10 @@ document.addEventListener('DOMContentLoaded', async function () {
                 touched = step;
             }
         }
+        if (touched && isRunning && touched.startedAt == null) touched.startedAt = performance.now();
+        if (touched && !isRunning && touched.startedAt != null && touched.durationMs == null) {
+            touched.durationMs = performance.now() - touched.startedAt;
+        }
         // Promote scout packet citations into Sources (trail chips ≠ citations).
         if (!isRunning && packet && packet.citations && packet.citations.length) {
             addCitations(packet.citations);
@@ -2437,21 +2570,12 @@ document.addEventListener('DOMContentLoaded', async function () {
     function applySubSession(turn, step, sub) {
         step.sub = sub;
         const citations = turn ? turn.citations : pendingCitations;
-        const byUrl = new Map(sub.rows.map((r) => [r.url, r]));
-        citations.forEach((c) => {
-            if (!c || typeof c !== 'object') return;
-            const r = byUrl.get(citationUrl(c));
-            if (r && !c.source && r.source) {
-                c.source = r.source;
-                if (!c.publisher) c.publisher = r.publisher;
-            }
-        });
         // Scouts often drop URLs from their packets; then the tool's own results are the sources.
-        const packetHasUrls = ((step.packet && step.packet.citations) || []).some((c) => c && floIsHttpUrl(c.url));
+        const packetHasUrls = ((step.packet && step.packet.citations) || []).some((c) => c && floIsSourceUrl(c.url));
         if (!packetHasUrls && sub.rows.length) {
             const corpus = step.corpus && step.corpus !== 'other' ? step.corpus : '';
             addCitations(sub.rows.slice(0, 6).map((r) => ({
-                url: r.url, title: r.title, source: r.source, publisher: r.publisher, corpus: corpus
+                url: r.url, title: r.title, corpus: corpus
             })), citations);
         }
 
@@ -2568,6 +2692,9 @@ document.addEventListener('DOMContentLoaded', async function () {
             title.className = 'flo-research-title';
             title.textContent = step.summary || step.tool || 'Working…';
             const chip = document.createElement('span');
+            if (Number.isFinite(step.durationMs)) {
+                title.textContent += ' · ' + (step.durationMs / 1000).toFixed(1) + 's';
+            }
             const scoutName = step.scout || 'Flo';
             const scoutKey = String(scoutName).toLowerCase().replace(/[^a-z]/g, '');
             chip.className = `flo-research-scout flo-research-scout--${scoutKey || 'other'}`;
@@ -2630,6 +2757,9 @@ document.addEventListener('DOMContentLoaded', async function () {
         div.className = 'flo-research-tokens';
         div.textContent = `Tokens: ${floFormatCount(usage.prompt)} prompt · ` +
             `${floFormatCount(usage.completion)} completion · ${floFormatCount(usage.total)} total`;
+        if (thinkingEnabled && usage.thinkingTokens != null) {
+            div.textContent += ' · ' + floFormatCount(usage.thinkingTokens) + ' thinking';
+        }
         return div;
     }
 
@@ -2655,10 +2785,10 @@ document.addEventListener('DOMContentLoaded', async function () {
         srow.className = 'flo-research-sites';
         const lbl = document.createElement('span');
         lbl.className = 'flo-research-sites-label';
-        lbl.textContent = `Sites searched (${hosts.length})`;
+        lbl.textContent = `Source sites (${hosts.length})`;
         srow.appendChild(lbl);
-        const badge = (source, publisher) => {
-            const label = floProvenanceLabel(source, publisher);
+        const badge = (source) => {
+            const label = floProvenanceLabel(source);
             if (!label) return null;
             const b = document.createElement('span');
             b.className = `citation-prov citation-prov--${floProvenanceKey(source)}`;
@@ -2672,15 +2802,15 @@ document.addEventListener('DOMContentLoaded', async function () {
             a.rel = 'noopener noreferrer';
             if (cls) a.className = cls;
             a.appendChild(document.createTextNode(text));
-            const b = prov && badge(prov.source, prov.publisher);
+            const b = prov && badge(prov.source);
             if (b) a.appendChild(b);
-            a.title = prov && prov.source ? `${floProvenanceLabel(prov.source, prov.publisher)} · ${url}` : url;
+            a.title = prov && prov.source ? `${floProvenanceLabel(prov.source)} · ${url}` : url;
             return a;
         };
         hosts.forEach((h) => {
             // One badge on the chip when every URL of the host carries the same provenance.
             const first = h.urls[0];
-            const uniform = first.source && h.urls.every((u) => u.source === first.source && u.publisher === first.publisher);
+            const uniform = first.source && h.urls.every((u) => u.source === first.source);
             const hostProv = uniform ? first : null;
             const provClass = hostProv ? ` flo-site--${floProvenanceKey(hostProv.source)}` : '';
             if (h.urls.length === 1) {
@@ -2697,7 +2827,7 @@ document.addEventListener('DOMContentLoaded', async function () {
             });
             const s = document.createElement('summary');
             s.appendChild(document.createTextNode(`${h.host} · ${h.urls.length}`));
-            const hb = hostProv && badge(hostProv.source, hostProv.publisher);
+            const hb = hostProv && badge(hostProv.source);
             if (hb) s.appendChild(hb);
             d.appendChild(s);
             const ul = document.createElement('ul');
@@ -2776,6 +2906,7 @@ document.addEventListener('DOMContentLoaded', async function () {
         pendingThinking = [];
         thinkingSegmentOpen = false;
         pendingArtifactThoughts = [];
+        pendingDecision = null;
         pendingOrchUsage = null;
         lastOrchUsageKey = '';
         pendingStageUsageKeys = [];
@@ -2791,6 +2922,9 @@ document.addEventListener('DOMContentLoaded', async function () {
         pendingOrchUsage.prompt += u.prompt;
         pendingOrchUsage.completion += u.completion;
         pendingOrchUsage.total += u.total;
+        if (u.thinkingTokens != null) {
+            pendingOrchUsage.thinkingTokens = (pendingOrchUsage.thinkingTokens || 0) + u.thinkingTokens;
+        }
         pendingOrchUsage.calls += 1;
         pendingOrchUsage.lastPrompt = u.prompt;
         // Ring = this call's A2A prompt fill (context occupancy), not summed prompts.
@@ -2828,10 +2962,10 @@ document.addEventListener('DOMContentLoaded', async function () {
         scrollToBottom();
     }
 
-    function renderThinkingPanel(messageDiv, text, live) {
+    function renderThinkingPanel(messageDiv, text, live, decision = pendingDecision, count = pendingOrchUsage?.thinkingTokens) {
         if (!thinkingEnabled) return;
         if (!messageDiv) return;
-        if (!text && !(usesResearchLane() && pipelineStages.length)) return;
+        if (!text && !(usesResearchLane() && (pipelineStages.length || decision || count != null))) return;
         const contentDiv = messageDiv.querySelector('.message-content') || messageDiv;
         let d = contentDiv.querySelector('.flo-thinking');
         if (!d) {
@@ -2858,7 +2992,14 @@ document.addEventListener('DOMContentLoaded', async function () {
             d.querySelector('.flo-thinking-summary').insertBefore(labelEl, d.querySelector('.flo-thinking-summary').firstChild);
         }
         labelEl.textContent = 'Thinking';
-        if (text) d.querySelector('.flo-thinking-body').textContent = text;
+        const body = d.querySelector('.flo-thinking-body');
+        body.textContent = text || '';
+        if (usesResearchLane()) {
+            const info = document.createElement('div');
+            info.className = 'flo-research-tokens';
+            info.textContent = floResearchStatus(decision, count);
+            body.prepend(info);
+        }
         renderPipelineStages();
     }
 
@@ -2955,6 +3096,10 @@ document.addEventListener('DOMContentLoaded', async function () {
                 historyEntry.researchSteps = pendingResearchSteps.slice();
             }
             if (thinkingText) historyEntry.thinking = thinkingText;
+            if (usesResearchLane()) {
+                if (pendingDecision) historyEntry.routing = pendingDecision;
+                if (pendingOrchUsage?.thinkingTokens != null) historyEntry.thinkingTokens = pendingOrchUsage.thinkingTokens;
+            }
             if (pendingOrchUsage) historyEntry.usage = { orchestrator: Object.assign({}, pendingOrchUsage) };
             messagesHistory.push(historyEntry);
             attachFeedback(currentMessageDiv, historyEntry.turn, historyEntry);
@@ -3013,7 +3158,8 @@ document.addEventListener('DOMContentLoaded', async function () {
 
                 const avatarContainer = document.createElement('div');
                 avatarContainer.className = 'flo-avatar-container';
-                avatarContainer.innerHTML = '<img src="https://cdn.jsdelivr.net/gh/SanthoshToorpu/docs-agent@main/assets/flo_avatar.png" class="flo-avatar-img" alt="Flo" />';
+                avatarContainer.innerHTML = '<img class="flo-avatar-img" alt="Flo" />';
+                avatarContainer.querySelector('img').src = floWidgetAsset('flo-' + currentPersona + '.png');
 
                 const contentDiv = document.createElement('div');
                 contentDiv.className = 'message-content';
@@ -3100,7 +3246,8 @@ document.addEventListener('DOMContentLoaded', async function () {
     floOutline.className = 'flo-outline';
     floOutline.setAttribute('aria-label', 'Questions in this conversation');
     floRail.appendChild(floOutline);
-    const floModes = [personaOptionDocs, personaOptionDebug, personaOptionResearch];
+    const floModes = [personaOptionDocs, personaOptionDebug];
+    if (window.FLO_UI.researchEnabled === true) floModes.push(personaOptionResearch);
     const floHeadings = {
         docs: ['What are you building?', 'Search Kubeflow docs and GitHub issues.'],
         debug: ['What went wrong?', 'Check code, issues and docs. Remove secrets before sharing errors.'],
@@ -3164,12 +3311,7 @@ document.addEventListener('DOMContentLoaded', async function () {
         const intro = message.querySelector('.message-content > p');
         const title = document.createElement('strong');
         title.textContent = heading;
-        const mascot = document.createElement('img');
-        mascot.className = 'flo-welcome-art';
-        mascot.alt = 'Flo wearing a CNCF Class of 2026 graduation stole';
-        mascot.addEventListener('error', () => mascot.remove(), { once: true });
-        mascot.src = '/assets/flo/flo-graduate.png';
-        intro.replaceChildren(mascot, title, document.createTextNode(detail));
+        intro.replaceChildren(title, document.createTextNode(detail));
         chatMessages.scrollTop = 0;
         floJump.hidden = true;
     }
@@ -3466,10 +3608,8 @@ document.addEventListener('DOMContentLoaded', async function () {
         // Swap mascot video source
         const mascotVid = document.getElementById('mascot-persona-video');
         if (mascotVid) {
-            mascotVid.src = persona === 'debug' ? 'https://cdn.jsdelivr.net/gh/SanthoshToorpu/docs-agent@main/assets/flo_debugger.webm' : 'https://cdn.jsdelivr.net/gh/SanthoshToorpu/docs-agent@main/assets/flo.webm';
+            mascotVid.src = floWidgetAsset('flo-' + persona + '.png');
             mascotVid.dataset.persona = persona;
-            mascotVid.load();
-            mascotVid.play().catch(() => { });
         }
 
         // Swap mascot label badge
@@ -3746,7 +3886,8 @@ document.addEventListener('DOMContentLoaded', async function () {
         if (sender === 'bot') {
             const avatarContainer = document.createElement('div');
             avatarContainer.className = 'flo-avatar-container';
-            avatarContainer.innerHTML = '<img src="https://cdn.jsdelivr.net/gh/SanthoshToorpu/docs-agent@main/assets/flo_avatar.png" class="flo-avatar-img" alt="Flo" />';
+            avatarContainer.innerHTML = '<img class="flo-avatar-img" alt="Flo" />';
+            avatarContainer.querySelector('img').src = floWidgetAsset('flo-' + currentPersona + '.png');
             messageDiv.appendChild(avatarContainer);
         }
 
@@ -3788,7 +3929,9 @@ document.addEventListener('DOMContentLoaded', async function () {
             renderCitationsOnDiv(messageDiv, citations);
         }
         if (sender === 'bot' && extras) {
-            if (extras.thinking) renderThinkingPanel(messageDiv, String(extras.thinking), false);
+            if (extras.thinking || extras.routing || extras.thinkingTokens != null) {
+                renderThinkingPanel(messageDiv, extras.thinking || '', false, extras.routing, extras.thinkingTokens);
+            }
             renderTokenPanel(messageDiv, researchSteps, extras.usage && extras.usage.orchestrator);
         }
 
@@ -3860,8 +4003,7 @@ document.addEventListener('DOMContentLoaded', async function () {
             subtitle: subtitle,
             corpus: corpus,
             span: span,
-            provenance: (typeof citation === 'object' && citation && citation.source) || '',
-            publisher: (typeof citation === 'object' && citation && citation.publisher) || ''
+            provenance: floCitationProvenance(citation)
         };
     }
 
@@ -3875,7 +4017,7 @@ document.addEventListener('DOMContentLoaded', async function () {
             const url = typeof c === 'string' ? c : (c.url || c.link || c.href || '');
             // Scout packets may cite file_path without url — still keep if path exists
             const filePath = typeof c === 'object' ? (c.file_path || c.file || c.filepath || '') : '';
-            if (!url && !filePath) return;
+            if (url ? !floIsSourceUrl(url) : !filePath) return;
 
             const alreadyExists = list.some(existing => {
                 const existingUrl = typeof existing === 'string' ? existing : (existing.url || existing.link || existing.href || '');
@@ -3960,7 +4102,7 @@ document.addEventListener('DOMContentLoaded', async function () {
             link.target = '_blank';
             link.rel = 'noopener noreferrer';
 
-            const provLabel = floProvenanceLabel(info.provenance, info.publisher);
+            const provLabel = floProvenanceLabel(info.provenance);
             const provBadge = provLabel
                 ? `<span class="citation-prov citation-prov--${floProvenanceKey(info.provenance)}">${escapeHtml(provLabel)}</span> `
                 : '';
@@ -4004,7 +4146,6 @@ document.addEventListener('DOMContentLoaded', async function () {
             const open = !citationsContent.classList.contains('expanded');
             setExpanded(open);
             if (open) citationsGrid.firstElementChild?.scrollIntoView({ block: 'nearest' });
-            floTrackScroll();
         });
 
         citationsDiv.appendChild(citationsHeader);
@@ -4026,7 +4167,8 @@ document.addEventListener('DOMContentLoaded', async function () {
 
         const avatarContainer = document.createElement('div');
         avatarContainer.className = 'flo-avatar-container';
-        avatarContainer.innerHTML = '<img src="https://cdn.jsdelivr.net/gh/SanthoshToorpu/docs-agent@main/assets/flo_avatar.png" class="flo-avatar-img" alt="Flo" />';
+        avatarContainer.innerHTML = '<img class="flo-avatar-img" alt="Flo" />';
+        avatarContainer.querySelector('img').src = floWidgetAsset('flo-' + currentPersona + '.png');
 
         const contentDiv = document.createElement('div');
         contentDiv.className = 'message-content';
